@@ -33,6 +33,7 @@ final class PersonalApp: NSObject, NSApplicationDelegate, NSMenuDelegate, NSWind
             let status = menu.addItem(withTitle: typing.status, action: nil, keyEquivalent: "")
             status.isEnabled = false
         }
+        add("Proofread", #selector(proofread), to: menu)
         let toggle = add("Autocorrect", #selector(toggle), to: menu)
         toggle.state = typing.preferences.enabled ? .on : .off
         if let word = typing.lastWordToKeep {
@@ -49,6 +50,7 @@ final class PersonalApp: NSObject, NSApplicationDelegate, NSMenuDelegate, NSWind
         return menuItem
     }
 
+    @objc private func proofread() { typing.startProofreading() }
     @objc private func grant() { Permissions.openSettings() }
     @objc private func toggle() { typing.preferences.enabled.toggle() }
     @objc private func remember() { typing.rememberLast() }

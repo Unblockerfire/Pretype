@@ -8,6 +8,7 @@ final class PersonalTyping {
     private(set) var status = ""
     let tap = KeyTap()
 
+    private let proofNotice = ProofreadingNotice()
     private let dictionary = PersonalSpelling.Dictionary()
     private let ax = DispatchQueue(label: "app.pretype.personal.accessibility", qos: .userInitiated)
     private let epoch = LockedValue(0)
@@ -65,6 +66,7 @@ final class PersonalTyping {
 
     func stop() {
         invalidate()
+        proofNotice.hide()
         tap.stop()
         inference.cancelDownload()
         inference.release()
@@ -79,11 +81,41 @@ final class PersonalTyping {
         boundaryTask?.cancel()
         boundaryTask = nil
         automaticTask?.cancel()
-        proofTask?.cancel()
-        proofTask = nil
-        if status == "Proofreading…" { status = "" }
+        cancelProofreading()
         hideCompletion()
         undo = nil
+    }
+
+    private func cancelProofreading() {
+        guard let proofTask else { return }
+        proofTask.cancel()
+        self.proofTask = nil
+        reportProof(PersonalField.Problem.changed.localizedDescription, icon: "info.circle", duration: .seconds(4))
+    }
+
+    private func reportProof(_ message: String, icon: String, duration: Duration?) {
+        status = message
+        proofNotice.show(message, icon: icon, duration: duration)
+    }
+
+    @discardableResult
+    func startProofreading() -> Bool {
+        guard Permissions.isTrusted else {
+            reportProof(PersonalField.Problem.permission.localizedDescription, icon: "exclamationmark.circle", duration: .seconds(5))
+            return false
+        }
+        guard let app = currentApp() else {
+            let message = AXText.isSecureInputActive() ? PersonalField.Problem.secure.localizedDescription
+                : "Proofreading is unavailable in this app."
+            reportProof(message, icon: "info.circle", duration: .seconds(4))
+            return false
+        }
+        invalidate()
+        let pid = app.processIdentifier
+        let generation = epoch.get()
+        reportProof("Proofreading…", icon: "pencil.line", duration: nil)
+        proofTask = Task { [weak self] in await self?.proofread(pid: pid, generation: generation) }
+        return true
     }
 
     private func hideCompletion() {
@@ -101,23 +133,18 @@ final class PersonalTyping {
 
     private func keyDown(_ event: CGEvent) -> Bool {
         guard event.getIntegerValueField(.eventSourceUserData) != TextInjector.magicTag else { return false }
+        let key = event.getIntegerValueField(.keyboardEventKeycode)
+        let mods = event.flags.intersection(ModifierDoubleTap.chordModifiers)
+        if preferences.shortcut.matches(key: key, modifiers: mods) {
+            if event.getIntegerValueField(.keyboardEventAutorepeat) != 0 { return proofTask != nil }
+            if currentApp() != nil { return startProofreading() }
+            return false
+        }
         guard let app = currentApp() else {
             if keys.position > 0 || undo != nil || suggestion != nil || proofTask != nil { invalidate() }
             return false
         }
         let pid = app.processIdentifier
-        let key = event.getIntegerValueField(.keyboardEventKeycode)
-        let mods = event.flags.intersection(ModifierDoubleTap.chordModifiers)
-        let repeated = event.getIntegerValueField(.keyboardEventAutorepeat) != 0
-
-        if preferences.shortcut.matches(key: key, modifiers: mods) {
-            if !repeated {
-                invalidate()
-                let generation = epoch.get()
-                proofTask = Task { [weak self] in await self?.proofread(pid: pid, generation: generation) }
-            }
-            return true
-        }
         if key == KeyCode.z, mods == [.maskCommand], let record = undo,
            record.field.pid == pid, record.epoch == epoch.get(), Date().timeIntervalSince(record.date) < 30 {
             invalidate()
@@ -129,16 +156,14 @@ final class PersonalTyping {
             invalidate()
             let generation = epoch.get()
             Task { [weak self] in
-                _ = await self?.apply(ending, to: field, range: field.selection, generation: generation, originalWord: nil)
+                _ = try? await self?.apply(ending, to: field, range: field.selection, generation: generation, originalWord: nil)
             }
             return true
         }
 
         let generation = advance()
         lastKeyAt = .now
-        proofTask?.cancel()
-        proofTask = nil
-        if status == "Proofreading…" { status = "" }
+        cancelProofreading()
         automaticTask?.cancel()
         hideCompletion()
         undo = nil
@@ -223,7 +248,7 @@ final class PersonalTyping {
         var edits: [(PersonalBoundaries.Word, String)] = []
         var uncertain: (PersonalBoundaries.Word, [String])?
         for word in words {
-            switch dictionary.correct(word.text, before: word.before, strength: preferences.strength, kept: preferences.kept) {
+            switch dictionary.correct(word.text, before: word.before, after: word.after, strength: preferences.strength, kept: preferences.kept) {
             case .unchanged: break
             case .replace(let value): edits.append((word, value))
             case .uncertain(let candidates):
@@ -238,7 +263,7 @@ final class PersonalTyping {
                 corrected.replaceCharacters(in: NSRange(location: word.range.location - range.location,
                                                          length: word.range.length), with: value)
             }
-            _ = await apply(corrected as String, to: field, range: range, generation: generation,
+            _ = try? await apply(corrected as String, to: field, range: range, generation: generation,
                             originalWord: edits.count == 1 ? first.0.text : nil)
         } else if let (word, options) = uncertain, preferences.source(.typing) != .off {
             automaticTask = Task { [weak self] in
@@ -268,73 +293,105 @@ final class PersonalTyping {
         guard !Task.isCancelled, let reply, let fix = dictionary.acceptsInference(reply, for: word.text, candidates: choices) else { return }
         if inferred.count >= 256 { inferred.removeAll(keepingCapacity: true) }
         inferred[cacheKey(word)] = fix
-        _ = await apply(fix, to: field, range: word.range, generation: generation, originalWord: word.text)
+        _ = try? await apply(fix, to: field, range: word.range, generation: generation, originalWord: word.text)
+    }
+
+    private func readForProof(_ pid: pid_t) async throws -> PersonalField {
+        try await withCheckedThrowingContinuation { continuation in
+            ax.async {
+                do {
+                    let field: PersonalField
+                    do { field = try PersonalField.capture(pid: pid) }
+                    catch PersonalField.Problem.field {
+                        do { field = try PersonalField.capture(pid: pid, wakeEditor: true) }
+                        catch PersonalField.Problem.field {
+                            Thread.sleep(forTimeInterval: 0.055)
+                            field = try PersonalField.capture(pid: pid)
+                        }
+                    }
+                    continuation.resume(returning: field)
+                } catch { continuation.resume(throwing: error) }
+            }
+        }
     }
 
     private func proofread(pid: pid_t, generation: Int) async {
-        guard currentApp()?.processIdentifier == pid, let field = await read(pid),
-              !Task.isCancelled, epoch.get() == generation else { return }
-        guard let target = field.proofreadingRange() else {
-            status = "Select a passage of up to 1,800 characters to proofread."
-            return
+        func finish(_ message: String, icon: String = "info.circle") {
+            guard !Task.isCancelled, epoch.get() == generation else { return }
+            proofTask = nil
+            reportProof(message, icon: icon, duration: .seconds(4))
         }
-        let original = (field.text as NSString).substring(with: target)
-        guard !PersonalProofreading.containsSensitiveText(original) else {
-            status = "Proofreading skipped a passage that looks like credentials."
-            return
-        }
-        let kept = preferences.kept
-        let local = PersonalProofreading.local(original, dictionary: dictionary, kept: kept)
-        var result = local
-        var usedFallback = false
-        let source = preferences.source(.proof)
-        if source != .off {
-            status = "Proofreading…"
-            let reply = try? await inference.edit(local, instruction: PersonalProofreading.instruction,
-                role: .proof, source: source, localID: preferences.proofLocal,
-                cloud: preferences.cloudConfig(.proof), maxTokens: min(1200, max(80, local.utf8.count / 2 + 64)))
-            if let output = reply?.trimmingCharacters(in: .newlines),
-               PersonalProofreading.accepts(output, comparedWith: local, kept: kept) {
-                result = output
-            } else {
-                usedFallback = true
+
+        do {
+            guard currentApp()?.processIdentifier == pid else { throw PersonalField.Problem.changed }
+            let field = try await readForProof(pid)
+            guard !Task.isCancelled, epoch.get() == generation else { return }
+            guard let target = field.proofreadingRange() else {
+                finish(field.text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+                       ? "There’s no text to proofread." : "Select text up to 1,800 characters long.")
+                return
             }
-        }
-        guard !Task.isCancelled, epoch.get() == generation else { return }
-        guard result != original else {
-            status = usedFallback ? "Model unavailable or edit rejected. Local check found no changes." : "No proofreading changes."
-            return
-        }
-        if await apply(result, to: field, range: target, generation: generation, originalWord: nil) {
-            status = usedFallback ? "Proofread with the local dictionary. ⌘Z to undo." : "Proofread. ⌘Z to undo."
-        } else if epoch.get() == generation {
-            status = "Couldn’t replace text in this field."
+            let original = (field.text as NSString).substring(with: target)
+            guard !original.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else {
+                finish("There’s no text to proofread here.")
+                return
+            }
+            guard !PersonalProofreading.containsSensitiveText(original) else {
+                finish("Proofreading skipped text that looks like credentials.")
+                return
+            }
+            let kept = preferences.kept
+            let local = PersonalProofreading.local(original, dictionary: dictionary, kept: kept)
+            var result = local
+            var usedFallback = false
+            let source = preferences.source(.proof)
+            if source != .off {
+                let reply = try? await inference.edit(local, instruction: PersonalProofreading.instruction,
+                    role: .proof, source: source, localID: preferences.proofLocal,
+                    cloud: preferences.cloudConfig(.proof), maxTokens: min(1200, max(80, local.utf8.count / 2 + 64)))
+                if let output = reply?.trimmingCharacters(in: .newlines),
+                   PersonalProofreading.accepts(output, comparedWith: local, kept: kept) {
+                    result = output
+                } else {
+                    usedFallback = true
+                }
+            }
+            guard !Task.isCancelled, epoch.get() == generation else { return }
+            guard result != original else {
+                finish(usedFallback ? "Model edit unavailable. Local check found no changes." : "Proofread. No changes needed.",
+                       icon: "checkmark.circle")
+                return
+            }
+            try await apply(result, to: field, range: target, generation: generation, originalWord: nil)
+            finish(usedFallback ? "Proofread locally. Model edit unavailable." : "Proofread. Press ⌘Z to undo.",
+                   icon: "checkmark.circle")
+        } catch {
+            finish(error.localizedDescription, icon: "exclamationmark.circle")
         }
     }
 
     private func apply(_ replacement: String, to field: PersonalField, range: NSRange, generation: Int,
-                       originalWord: String?) async -> Bool {
+                       originalWord: String?) async throws {
         let delta = replacement.utf16.count - range.length
         let caret = field.selection.location < NSMaxRange(range)
             ? range.location + replacement.utf16.count : field.selection.location + delta
-        guard let after = await replace(replacement, in: field, range: range, caret: caret, generation: generation),
-              epoch.get() == generation else { return false }
+        let after = try await replace(replacement, in: field, range: range, caret: caret, generation: generation)
+        guard epoch.get() == generation else { throw PersonalField.Problem.changed }
         status = ""
         let original = (field.text as NSString).substring(with: range)
         undo = Undo(field: after, range: NSRange(location: range.location, length: replacement.utf16.count),
                     original: original, word: originalWord, epoch: generation, date: Date())
         if let originalWord { lastCorrection = (originalWord, Date()) }
-        return true
     }
 
     private func replace(_ replacement: String, in field: PersonalField, range: NSRange, caret: Int,
-                         generation: Int) async -> PersonalField? {
-        guard currentApp()?.processIdentifier == field.pid, epoch.get() == generation else { return nil }
+                         generation: Int) async throws -> PersonalField {
+        guard currentApp()?.processIdentifier == field.pid, epoch.get() == generation else { throw PersonalField.Problem.changed }
         let epoch = epoch
-        return await withCheckedContinuation { continuation in
+        return try await withCheckedThrowingContinuation { continuation in
             ax.async {
-                continuation.resume(returning: field.replacing(range, with: replacement, caret: caret) {
-                    epoch.get() == generation
+                continuation.resume(with: Result {
+                    try field.replacing(range, with: replacement, caret: caret) { epoch.get() == generation }
                 })
             }
         }
@@ -344,8 +401,8 @@ final class PersonalTyping {
         let caret = record.field.selection.location >= NSMaxRange(record.range)
             ? record.field.selection.location - record.range.length + record.original.utf16.count
             : record.range.location + record.original.utf16.count
-        guard await replace(record.original, in: record.field, range: record.range, caret: caret,
-                            generation: generation) != nil else { return }
+        guard (try? await replace(record.original, in: record.field, range: record.range, caret: caret,
+                                  generation: generation)) != nil else { return }
         if let word = record.word { preferences.keep(word) }
         status = record.word == nil ? "Edit undone." : "Correction undone and spelling remembered."
     }

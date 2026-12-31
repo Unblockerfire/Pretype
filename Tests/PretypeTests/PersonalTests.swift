@@ -31,6 +31,38 @@ final class PersonalTests: XCTestCase {
         XCTAssertEqual(dictionary.correct("teh", before: "is_", strength: .aggressive, kept: []), .unchanged)
     }
 
+    func testContractionsPrecedeSuggestionsAndRespectCaseAndContext() {
+        let dictionary = PersonalSpelling.Dictionary()
+        let pairs = ["im": "I'm", "dont": "don't", "cant": "can't", "didnt": "didn't",
+                     "wasnt": "wasn't", "doesnt": "doesn't", "wouldnt": "wouldn't",
+                     "youre": "you're", "ive": "I've", "nwe": "new"]
+        for strength in CorrectionStrength.allCases {
+            for (input, expected) in pairs {
+                XCTAssertEqual(dictionary.correct(input, before: "", strength: strength, kept: []),
+                               .replace(expected), input)
+            }
+        }
+        XCTAssertEqual(dictionary.correct("Youre", before: "Hi! ", strength: .balanced, kept: []), .replace("You're"))
+        for word in ["IM", "IVE", "DONT", "idk", "in", "its", "were", "well", "ill"] {
+            XCTAssertEqual(dictionary.correct(word, before: "", strength: .aggressive, kept: []), .unchanged, word)
+        }
+        for (word, before) in [("im", "send an "), ("cant", "measure the "), ("wont", "as is her ")] {
+            XCTAssertEqual(dictionary.correct(word, before: before, strength: .aggressive, kept: []), .unchanged)
+        }
+        XCTAssertEqual(dictionary.correct("im", before: "", strength: .aggressive, kept: ["im"]), .unchanged)
+        XCTAssertEqual(dictionary.correct("cant", before: "", after: " angle", strength: .aggressive, kept: []), .unchanged)
+    }
+
+    func testChromiumBlockOffsetsPreserveTextAndUseUTF16() {
+        let text = "🌊 first\nim here\nthird"
+        let offsets = PersonalFieldOffsets(blockText: text)
+        XCTAssertEqual(offsets.axString(text), "🌊 firstim herethird")
+        XCTAssertEqual(offsets.axRange(NSRange(location: 9, length: 7)), NSRange(location: 8, length: 7))
+        XCTAssertEqual(offsets.textRange(NSRange(location: 8, length: 7)), NSRange(location: 9, length: 7))
+        XCTAssertEqual(offsets.textRange(NSRange(location: 0, length: 8)), NSRange(location: 0, length: 8))
+        XCTAssertEqual(offsets.textRange(NSRange(location: 15, length: 5)), NSRange(location: 17, length: 5))
+    }
+
     func testBoundaryPositionsAcrossRapidTypingAndPunctuation() {
         var keys = PersonalBoundaries()
         let text = "teh, modle yoou! coustmor"
@@ -53,6 +85,8 @@ final class PersonalTests: XCTestCase {
         let original = "okay so i want to chnage the pricxing but i dont know how to do it lmfao"
         let proof = PersonalProofreading.local(original, dictionary: dictionary, kept: [])
         XCTAssertEqual(proof, "Okay, so I want to change the pricing, but I don't know how to do it lmfao.")
+        XCTAssertEqual(PersonalProofreading.local("im here but i cant chnage it", dictionary: dictionary, kept: []),
+                       "I'm here, but I can't change it.")
         XCTAssertEqual(PersonalProofreading.local("they is waiting for me", dictionary: dictionary, kept: []),
                        "They are waiting for me.")
         XCTAssertFalse(PersonalProofreading.accepts("I'd like to revise our prices.", comparedWith: proof, kept: []))

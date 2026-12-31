@@ -36,6 +36,7 @@ struct PersonalBoundaries {
         let range: NSRange
         let text: String
         let before: String
+        let after: String
     }
 
     static func word(at mark: Mark, position: Int, in text: String, caret: Int) -> Word? {
@@ -53,6 +54,7 @@ struct PersonalBoundaries {
             if after.first.map({ $0.isLetter || $0.isNumber || "@_/-".contains($0) }) == true { return nil }
         }
         return Word(range: NSRange(location: start, length: word.utf16.count),
-                    text: word, before: String(ns.substring(to: start).suffix(240)))
+                    text: word, before: String(ns.substring(to: start).suffix(240)),
+                    after: String(ns.substring(from: delimiter).prefix(48)))
     }
 }

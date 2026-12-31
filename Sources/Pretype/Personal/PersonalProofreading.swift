@@ -41,6 +41,7 @@ enum PersonalProofreading {
                 if word == "i" || word.hasPrefix("i'") || word.hasPrefix("i’") {
                     fixed.replaceCharacters(in: match.range, with: "I" + word.dropFirst())
                 } else if case let .replace(value) = dictionary.correct(word, before: source.substring(to: match.range.location),
+                                                                        after: source.substring(from: NSMaxRange(match.range)),
                                                                         strength: .aggressive, kept: kept) {
                     fixed.replaceCharacters(in: match.range, with: value)
                 }

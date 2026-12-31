@@ -9,12 +9,15 @@ enum CorrectionStrength: String, CaseIterable {
 enum PersonalSpelling {
     // The system dictionary supplies the general candidate list. These are
     // repairs it misses or ranks below an unrelated word.
-    static let common = [
-        "wactualyt": "actually", "coustmor": "customer", "dont": "don't",
-        "doesnt": "doesn't", "didnt": "didn't", "cant": "can't", "wont": "won't",
-        "isnt": "isn't", "arent": "aren't", "wasnt": "wasn't", "werent": "weren't",
-        "havent": "haven't", "hasnt": "hasn't", "hadnt": "hadn't", "wouldnt": "wouldn't",
-        "shouldnt": "shouldn't", "couldnt": "couldn't"
+    private static let common = ["wactualyt": "actually", "coustmor": "customer", "nwe": "new"]
+    private static let contractions = [
+        "im": "I'm", "ive": "I've",
+        "youve": "you've", "youll": "you'll", "youre": "you're",
+        "theyre": "they're", "theyve": "they've", "theyll": "they'll",
+        "weve": "we've", "dont": "don't", "doesnt": "doesn't", "didnt": "didn't",
+        "cant": "can't", "wont": "won't", "isnt": "isn't", "arent": "aren't",
+        "wasnt": "wasn't", "werent": "weren't", "havent": "haven't", "hasnt": "hasn't",
+        "hadnt": "hadn't", "wouldnt": "wouldn't", "shouldnt": "shouldn't", "couldnt": "couldn't"
     ]
     static let keep: Set<String> = [
         "lol", "lmao", "lmfao", "rofl", "omg", "idk", "imo", "imho", "irl", "brb",
@@ -40,13 +43,33 @@ enum PersonalSpelling {
 
     static func eligible(_ word: String, before: String, kept: Set<String>) -> Bool {
         let lower = word.lowercased()
-        guard isWord(word), word == lower, !keep.contains(lower), !kept.contains(lower),
+        guard isWord(word), !keep.contains(lower), !kept.contains(lower),
               word.first?.isLetter == true, word.last?.isLetter == true else { return false }
         let line = String(before.suffix(240).reversed().prefix { !$0.isNewline }.reversed())
         let adjoining = String(before.reversed().prefix { !$0.isWhitespace }.reversed())
         return WordCompletion.isProse(token: adjoining + word, line: line)
             && !adjoining.contains(where: { ".-+".contains($0) || $0.isLetter || $0.isNumber })
             && !line.contains("`") && !line.contains("://")
+    }
+
+    private static func contraction(_ word: String, lower: String, before: String, after: String) -> String? {
+        guard let expanded = contractions[lower], word != word.uppercased() else { return nil }
+        let context = before.reversed().drop(while: \.isWhitespace)
+        let sentenceStart = (context.first.map { ".!?".contains($0) } ?? true)
+            || before.reversed().prefix(while: \.isWhitespace).contains(where: \.isNewline)
+        if word != lower {
+            guard sentenceStart, word.first?.isUppercase == true, word.dropFirst() == lower.dropFirst() else { return nil }
+        }
+        let preceding = String(context.prefix(while: \.isLetter).reversed()).lowercased()
+        let following = String(after.drop(while: { !$0.isLetter }).prefix(while: \.isLetter)).lowercased()
+        if ["im", "cant", "wont"].contains(lower) {
+            let nounContext = ["a", "an", "the", "my", "your", "his", "her", "their", "our", "its", "some"]
+            if !sentenceStart && nounContext.contains(preceding) { return nil }
+            if lower == "im", !sentenceStart, ["to", "via", "by", "over"].contains(preceding) { return nil }
+            if lower == "cant", ["angle", "angles", "beam", "beams", "rail", "rails"].contains(following) { return nil }
+        }
+        if word != lower, let first = expanded.first { return first.uppercased() + expanded.dropFirst() }
+        return expanded
     }
 
     static func distance(_ source: String, _ target: String) -> Double {
@@ -89,8 +112,13 @@ enum PersonalSpelling {
         private let checker = NSSpellChecker.shared
         private let language = "en_US"
 
-        func correct(_ word: String, before: String, strength: CorrectionStrength, kept: Set<String>) -> Result {
+        func correct(_ word: String, before: String, after: String = "", strength: CorrectionStrength, kept: Set<String>) -> Result {
             guard eligible(word, before: before, kept: kept) else { return .unchanged }
+            let lower = word.lowercased()
+            if contractions[lower] != nil {
+                return contraction(word, lower: lower, before: before, after: after).map(Result.replace) ?? .unchanged
+            }
+            guard word == lower else { return .unchanged }
             let previous = before.lowercased().split(whereSeparator: { !$0.isLetter }).last.map(String.init) ?? ""
             let key = "\(strength.rawValue) \(previous) \(word)"
             if let result = cached[key] { return result }
