@@ -78,17 +78,19 @@ fi
 # .build/xcode a swallowed exit code would package the previous binary.
 # "error:", not "error": Swift 6 concurrency WARNINGS read "…this is an error
 # in the Swift 6 language mode" and used to print like failures.
-xcodebuild -scheme Pretype -configuration Release -destination 'platform=macOS' \
-    -derivedDataPath .build/xcode -skipMacroValidation -skipPackagePluginValidation \
+CONFIGURATION="${PRETYPE_CONFIGURATION:-Release}"
+DERIVED_DATA="${PRETYPE_DERIVED_DATA:-.build/xcode}"
+xcodebuild -scheme Pretype -configuration "$CONFIGURATION" -destination 'platform=macOS' \
+    -derivedDataPath "$DERIVED_DATA" -skipMacroValidation -skipPackagePluginValidation \
     build | grep -E "BUILD|error:"
 
-PRODUCTS=.build/xcode/Build/Products/Release
+PRODUCTS="$DERIVED_DATA/Build/Products/$CONFIGURATION"
 test -x "$PRODUCTS/Pretype" || { echo "Build failed: $PRODUCTS/Pretype not found"; exit 1; }
 
-APP=build/Pretype.app
+APP=build/Pretype\ Personal.app
 # Quit a running instance of THIS build BEFORE its bundle is deleted below. Left
 # running, it becomes a process whose bundle no longer exists — LaunchServices
-# still lists it as open, so the next `open build/Pretype.app` tries to ACTIVATE
+# still lists it as open, so the next `open "build/Pretype Personal.app"` tries to ACTIVATE
 # that corpse instead of launching the new build and fails with -600 ("The
 # application is not open anymore" in Finder). The rebuild then looks like it
 # worked while nothing new is actually running.
@@ -108,10 +110,10 @@ APP=build/Pretype.app
 # launches (CI, a first build).
 PWD_ERE=$(printf '%s\n' "$PWD" | sed 's/[][\^$.*+?(){}|]/\\&/g')
 relaunch=
-if pgrep -f "$PWD_ERE/build/Pretype.app/Contents/MacOS/Pretype$" >/dev/null 2>&1; then
+if pgrep -f "$PWD_ERE/build/Pretype Personal.app/Contents/MacOS/Pretype$" >/dev/null 2>&1; then
     relaunch=1
-    osascript -e "tell application \"$PWD/build/Pretype.app\" to quit" >/dev/null 2>&1 || true
-    pkill -f "$PWD_ERE/build/Pretype.app/Contents/MacOS/Pretype$" >/dev/null 2>&1 || true
+    osascript -e "tell application \"$PWD/build/Pretype Personal.app\" to quit" >/dev/null 2>&1 || true
+    pkill -f "$PWD_ERE/build/Pretype Personal.app/Contents/MacOS/Pretype$" >/dev/null 2>&1 || true
 fi
 rm -rf "$APP"
 mkdir -p "$APP/Contents/MacOS" "$APP/Contents/Resources"
@@ -133,8 +135,9 @@ cat > "$APP/Contents/Info.plist" <<EOF
 <dict>
     <key>CFBundleDevelopmentRegion</key><string>en</string>
     <key>CFBundleExecutable</key><string>Pretype</string>
-    <key>CFBundleIdentifier</key><string>app.pretype.Pretype</string>
-    <key>CFBundleName</key><string>Pretype</string>
+    <key>CFBundleIdentifier</key><string>app.pretype.personal</string>
+    <key>CFBundleName</key><string>Pretype Personal</string>
+    <key>CFBundleDisplayName</key><string>Pretype Personal</string>
     <key>CFBundleIconFile</key><string>Pretype</string>
     <key>CFBundlePackageType</key><string>APPL</string>
     <key>CFBundleShortVersionString</key><string>${VERSION}</string>
@@ -142,11 +145,6 @@ cat > "$APP/Contents/Info.plist" <<EOF
     <key>LSMinimumSystemVersion</key><string>26.0</string>
     <key>LSUIElement</key><true/>
     <key>NSHighResolutionCapable</key><true/>
-    <!-- Hold-to-talk dictation. macOS kills a process that touches the
-         microphone without this string, so it ships whether or not the feature
-         is switched on; the text is what the permission dialog shows. -->
-    <key>NSMicrophoneUsageDescription</key>
-    <string>Pretype transcribes what you say into the text field you are typing in, on this Mac. Audio is never recorded to disk, and it leaves your computer only if you choose a cloud speech provider in Settings → API.</string>
     <!-- Settings → API offers local servers (Ollama, LM Studio) over plain
          http://localhost; ATS blocks that without this key. -->
     <key>NSAppTransportSecurity</key>
@@ -159,18 +157,6 @@ cp "$PRODUCTS/Pretype" "$APP/Contents/MacOS/Pretype"
 
 # App icon (Finder + About panel; the app is LSUIElement so there's no Dock icon).
 cp Assets/Pretype.icns "$APP/Contents/Resources/Pretype.icns"
-
-# Community per-app styles (PerAppPresets.community reads them from here).
-cp -R AppStyles "$APP/Contents/Resources/AppStyles"
-rm -f "$APP/Contents/Resources/AppStyles/README.md"
-
-# UI translations: each String Catalog compiles into <lang>.lproj, where
-# Bundle.main — SwiftUI Text, String(localized:), Info.plist strings — finds
-# them. macOS picks the language from the user's preferred list, or from the
-# app's own override (Settings → General → Language).
-for catalog in Localization/*.xcstrings; do
-    xcrun xcstringstool compile "$catalog" --output-directory "$APP/Contents/Resources"
-done
 
 # The binary statically links MIT/Apache-2.0/BSD code whose licenses require
 # their notices to travel with every copy — the app, not just the repo.

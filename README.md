@@ -1,3 +1,13 @@
+# Pretype Personal
+
+This fork is a lightweight macOS menu-bar autocorrect app. It corrects spelling on Space and punctuation, and proofreads with Option+A. The dictionary works offline. Cloud inference and autocomplete are optional.
+
+[Installation, settings, compatibility and build instructions](docs/PERSONAL.md)
+
+---
+
+The upstream README follows.
+
 <div align="center">
 
 <picture>

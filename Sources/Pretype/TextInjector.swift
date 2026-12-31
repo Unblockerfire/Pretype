@@ -11,12 +11,12 @@ enum TextInjector {
     /// them instead (TextInjectorTests).
     static var post: (CGEvent) -> Void = { $0.post(tap: .cghidEventTap) }
 
-    static func insert(_ text: String) {
+    static func insert(_ text: String, to pid: pid_t? = nil) {
         guard !text.isEmpty else { return }
         let source = CGEventSource(stateID: .hidSystemState)
         for chunk in utf16Chunks(Array(text.utf16)) {
-            postChunk(chunk, keyDown: true, source: source)
-            postChunk(chunk, keyDown: false, source: source)
+            postChunk(chunk, keyDown: true, source: source, pid: pid)
+            postChunk(chunk, keyDown: false, source: source, pid: pid)
         }
     }
 
@@ -75,7 +75,7 @@ enum TextInjector {
     }
 
     /// Posts `count` presses of `key`, tagged so the key tap ignores them.
-    static func press(_ key: Int64, times count: Int) {
+    static func press(_ key: Int64, times count: Int, to pid: pid_t? = nil) {
         guard count > 0 else { return }
         let source = CGEventSource(stateID: .hidSystemState)
         for _ in 0..<count {
@@ -83,12 +83,12 @@ enum TextInjector {
                 guard let event = CGEvent(keyboardEventSource: source, virtualKey: CGKeyCode(key), keyDown: keyDown) else { continue }
                 event.flags = []
                 event.setIntegerValueField(.eventSourceUserData, value: magicTag)
-                post(event)
+                deliver(event, to: pid)
             }
         }
     }
 
-    private static func postChunk(_ chunk: [UniChar], keyDown: Bool, source: CGEventSource?) {
+    private static func postChunk(_ chunk: [UniChar], keyDown: Bool, source: CGEventSource?, pid: pid_t?) {
         guard let event = CGEvent(keyboardEventSource: source, virtualKey: 0, keyDown: keyDown) else { return }
         chunk.withUnsafeBufferPointer { buffer in
             event.keyboardSetUnicodeString(stringLength: buffer.count, unicodeString: buffer.baseAddress)
@@ -101,6 +101,10 @@ enum TextInjector {
         // treat as shortcuts instead of typing.
         event.flags = []
         event.setIntegerValueField(.eventSourceUserData, value: magicTag)
-        post(event)
+        deliver(event, to: pid)
+    }
+
+    private static func deliver(_ event: CGEvent, to pid: pid_t?) {
+        if let pid { event.postToPid(pid) } else { post(event) }
     }
 }

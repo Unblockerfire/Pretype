@@ -316,6 +316,11 @@ enum ModelStorage {
     /// bytes plus 2 GB. Whether `repo` is complete on disk afterwards; a
     /// declined or failed fetch is retried on the next pass. `unmetered`:
     /// tests answer it themselves.
+    static func downloadSnapshot(repo: String, progress: @escaping @Sendable (Progress) -> Void) async throws {
+        _ = try await resolve(configuration: ModelConfiguration(id: repo, revision: ModelCatalog.revision(for: repo)),
+                              from: #hubDownloader(), useLatest: false, progressHandler: progress)
+    }
+
     static func fetchQuietly(repo: String, sizeHint: Int64,
                              unmetered: () async -> Bool = isNetworkUnmetered) async -> Bool {
         guard let directory = cacheDirectory(repo: repo) else { return false }
@@ -325,9 +330,7 @@ enum ModelStorage {
             quietFetchProgress.set(0)
             defer { quietFetchProgress.set(nil) }
             do {
-                _ = try await resolve(configuration: ModelConfiguration(id: repo, revision: ModelCatalog.revision(for: repo)),
-                                      from: #hubDownloader(),
-                                      useLatest: false, progressHandler: { quietFetchProgress.set($0.fractionCompleted) })
+                try await downloadSnapshot(repo: repo) { quietFetchProgress.set($0.fractionCompleted) }
             } catch {
                 DebugLog.shared.log("MLX", "background fetch of \(repo) failed: \(error.localizedDescription)")
                 return false

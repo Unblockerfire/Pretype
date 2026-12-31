@@ -114,10 +114,11 @@ final class MLXEngine: CompletionEngine {
     /// loader, and whether MLX's Metal shaders are here.
     init(modelID: String, after previous: MLXEngine? = nil,
          load: @escaping ModelResidency.Loader = ModelResidency.loadFromDisk,
-         shadersPresent: Bool = MLXEngine.metalShadersPresent) {
+         shadersPresent: Bool = MLXEngine.metalShadersPresent,
+         personal: Bool = false) {
         let baseOption = ModelCatalog.option(for: modelID)
         let config = CompletionConfig.resolved()
-        self.style = config.style
+        self.style = personal ? .instruct : config.style
         self.lengthBox = LockedValue(config.length)
         self.instructionsBox = LockedValue(config.instructions)
         let env = ProcessInfo.processInfo.environment
@@ -132,15 +133,15 @@ final class MLXEngine: CompletionEngine {
         // PRETYPE_INSTRUCT_MODEL overrides the sibling so the harness can A/B
         // instruct at a fairer quant (the catalog only maps to `…-it-4bit`).
         let primaryID: String
-        switch config.style {
+        switch style {
         case .base:
             primaryID = modelID
         case .instruct:
-            primaryID = ProcessInfo.processInfo.environment["PRETYPE_INSTRUCT_MODEL"]
-                ?? baseOption?.correctionModelID ?? modelID
+            primaryID = personal ? modelID : (ProcessInfo.processInfo.environment["PRETYPE_INSTRUCT_MODEL"]
+                ?? baseOption?.correctionModelID ?? modelID)
         }
         self.modelID = primaryID
-        residency = ModelResidency(primaryID: primaryID, style: config.style, promptCache: promptCache,
+        residency = ModelResidency(primaryID: primaryID, style: style, promptCache: promptCache,
                                    after: previous?.residency, load: load)
         // Once per engine, not per keystroke: the reason never changes while
         // it lives, and logged inline it filled the 400-entry ring.
@@ -157,7 +158,7 @@ final class MLXEngine: CompletionEngine {
         // per-keystroke latency on E4B-8bit and E2B-4bit (16 MB starts to
         // show in p90). ~450 MB back for the rest of the Mac.
         Memory.cacheLimit = 64 * 1024 * 1024
-        residency.start(loadPrimary: Settings.completionsAskModel)
+        residency.start(loadPrimary: !personal && Settings.completionsAskModel)
     }
 
     /// MLX needs its compiled Metal shaders at runtime: `default.metallib`,
@@ -620,6 +621,11 @@ final class MLXEngine: CompletionEngine {
         return try await CorrectionGates.reply(to: conversation, request: request, instructions: instructionsBox.get()) {
             try await self.chatGenerate($0, maxTokens: $1)
         }
+    }
+
+    func personalEdit(prompt: String, maxTokens: Int, copiesInput: Bool) async throws -> String {
+        try await chatGenerate(prompt, maxTokens: maxTokens, copiesInput: copiesInput,
+                               logRaw: false, requireEOS: true)
     }
 
     /// One greedy turn through the instruct model's OWN chat template — much

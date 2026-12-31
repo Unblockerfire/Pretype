@@ -123,7 +123,7 @@ struct APIConfig: Codable, Equatable {
 
     /// Everything a request needs, or the reason it can't be made — the
     /// reason is shown verbatim in Settings and at the caret.
-    func endpoint() throws -> APIEndpoint {
+    func endpoint(keychainAccount: String? = nil) throws -> APIEndpoint {
         let trimmed = baseURL.trimmingCharacters(in: .whitespaces)
         guard let url = URL(string: trimmed.hasSuffix("/") ? String(trimmed.dropLast()) : trimmed),
               ["http", "https"].contains(url.scheme ?? ""), url.host != nil
@@ -134,7 +134,7 @@ struct APIConfig: Codable, Equatable {
             guard url.absoluteString == ChatGPTResponses.baseURL.absoluteString else { throw ChatGPTError.invalidLogin }
             return APIEndpoint(provider: preset, baseURL: url, model: model, key: nil)
         }
-        let key = APIKeychain.key(for: provider)
+        let key = APIKeychain.key(for: keychainAccount ?? provider)
         if preset.needsKey, key == nil { throw APIError.setup(String(localized: "add an API key in Settings → API")) }
         return APIEndpoint(provider: preset, baseURL: url, model: model, key: key)
     }
@@ -225,20 +225,21 @@ enum APIClient {
     /// on each keystroke a run-on would cost the 10 s budget, and an empty one
     /// only shows nothing.
     static func chat(_ endpoint: APIEndpoint, system: String, user: String,
-                     maxTokens: Int, timeout: TimeInterval, mustAnswer: Bool = false) async throws -> String {
+                     maxTokens: Int, timeout: TimeInterval, mustAnswer: Bool = false,
+                     session: URLSession = .shared) async throws -> String {
         let key = "\(endpoint.baseURL.absoluteString) \(endpoint.model)"
         guard endpoint.provider.id != "chatgpt" else { throw ChatGPTError.unsupported }
         let extras = plain.get().contains(key) ? [:] : endpoint.provider.textExtras
         do {
             return try await chat(endpoint, system: system, user: user, maxTokens: maxTokens,
-                                  extras: extras, mustAnswer: mustAnswer, timeout: timeout)
+                                  extras: extras, mustAnswer: mustAnswer, timeout: timeout, session: session)
         } catch APIError.http(status: 400, _) where !extras.isEmpty {
             // The preset's switches fit the preset's model; one the user typed
             // in may not have them. Plain from now on — for this launch — but
             // only once plain is accepted: a 400 for the text itself (a content
             // filter) would fail plain too, and must not cost the switches.
             let text = try await chat(endpoint, system: system, user: user, maxTokens: maxTokens,
-                                      extras: [:], mustAnswer: mustAnswer, timeout: timeout)
+                                      extras: [:], mustAnswer: mustAnswer, timeout: timeout, session: session)
             plain.mutate { _ = $0.insert(key) }
             DebugLog.shared.log("API", "\(endpoint.model) refused the preset's speed settings — sending without them")
             return text
@@ -251,7 +252,7 @@ enum APIClient {
     private struct IncompleteAnswer: Error {}
 
     private static func chat(_ endpoint: APIEndpoint, system: String, user: String, maxTokens: Int,
-                             extras: [String: Any], mustAnswer: Bool, timeout: TimeInterval) async throws -> String {
+                             extras: [String: Any], mustAnswer: Bool, timeout: TimeInterval, session: URLSession) async throws -> String {
         var body = extras
         body["model"] = endpoint.model
         let path: String
@@ -277,7 +278,7 @@ enum APIClient {
         var request = makeRequest(endpoint, path: path, timeout: timeout)
         request.setValue("application/json", forHTTPHeaderField: "Content-Type")
         request.httpBody = try JSONSerialization.data(withJSONObject: body)
-        let json = try await send(request)
+        let json = try await send(request, session: session)
         switch endpoint.provider.wire {
         case .openAI:
             let choice = (json["choices"] as? [[String: Any]])?.first
@@ -354,10 +355,10 @@ enum APIClient {
         return request
     }
 
-    private static func send(_ request: URLRequest) async throws -> [String: Any] {
+    private static func send(_ request: URLRequest, session: URLSession = .shared) async throws -> [String: Any] {
         let data: Data, response: URLResponse
         do {
-            (data, response) = try await URLSession.shared.data(for: request)
+            (data, response) = try await session.data(for: request)
         } catch let error as URLError where error.code == .cancelled {
             // Every caller already treats CancellationError as "superseded".
             throw CancellationError()

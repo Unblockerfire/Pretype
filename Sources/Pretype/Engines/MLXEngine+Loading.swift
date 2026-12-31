@@ -176,9 +176,11 @@ extension MLXEngine {
     /// its `routes` that works, and which one it was.
     static func loadModel(repo: String, vlm: Bool, tokenizers: TokenizerCache, blueprints: Blueprints,
                           ple: HostPLE.Policy = .live, downloader: (any Downloader)? = nil,
+                          downloadedOnly: Bool = false,
                           progressHandler: @escaping @Sendable (Progress) -> Void) async throws
         -> (container: ModelContainer, route: Route) {
         let snapshot = ModelStorage.cacheDirectory(repo: repo).flatMap(ModelStorage.localSnapshot(at:))
+        if downloadedOnly, snapshot == nil { throw EngineNotReady(message: "Download the model in Settings") }
         let blueprint = await blueprints.mutate({ $0.removeValue(forKey: repo) })?.value
         let drawnFrom: URL? = if case .directory(let directory)? = blueprint?.configuration.id { directory } else { nil }
         let plan = routes(vlm: vlm, snapshot: snapshot, blueprint: blueprint.flatMap { b in drawnFrom.map { (b.vlm, $0) } },
